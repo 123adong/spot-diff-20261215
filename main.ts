@@ -1,4 +1,7 @@
-// The Twin Lanterns — make.fun entry hand-in (Node 22+, standard library only).
+// The Twin Lanterns v2 — make.fun entry hand-in (Node 22+, standard library only).
+// v2: twelve scenes across six places (harbour, market street, glasshouse
+// garden, station platform, snow village, night market), a synced dual-panel
+// magnifier, achievements, a daily challenge and letter grades.
 // The game is this directory's game/ folder: plain static files a desktop browser
 // loads offline (game/index.html plus its ES modules, no library, no network).
 // This program copies game/ and screenshots/ beside it to /output and writes
@@ -36,7 +39,7 @@ const caps: DossierCaps = {
 try {
   const dossier = buildDossier(out, caps);
   writeFileSync(join(out, 'dossier.json'), dossier);
-  console.log(`The Twin Lanterns: game/ + screenshots/ copied to ${out}, dossier.json written (${dossier.length} bytes).`);
+  console.log(`The Twin Lanterns v2 (12 scenes, 6 places, synced magnifier): game/ + screenshots/ copied to ${out}, dossier.json written (${dossier.length} bytes).`);
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
   console.error(`main.ts: no dossier.json written: ${err.message}`);

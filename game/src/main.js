@@ -1,8 +1,11 @@
-// The Twin Lanterns v2 — spot-the-difference across six painted places.
+// The Twin Lanterns v3 — spot-the-difference across six painted places.
 // Twelve scenes (harbour, market, glasshouse, station, snow village, night
 // market — each visited twice), a synced dual-panel magnifier, achievements,
 // a daily challenge and letter grades. Click either picture on a difference.
-import { LEVELS, SCENE_LABEL, PANEL_W, PANEL_H, makeTwin, hitDiff, findPoints, starsFor, gradeFor, fmtTime, SCORE, hashSeed, dailySpec, ACHIEVEMENTS } from './logic.js';
+// v3: combo flame meter with floating score popups, a lantern-trail voyage
+// map, a stamped postcard album, a no-timer Zen mode (N), staged narrowing
+// hints (press H again to tighten the ring) and cracked-heart feedback.
+import { LEVELS, SCENE_LABEL, PANEL_W, PANEL_H, makeTwin, hitDiff, findPoints, starsFor, gradeFor, fmtTime, SCORE, hashSeed, dailySpec, ACHIEVEMENTS, comboTier, comboSegments, HINT_RADII, hintRadius, POSTCARDS, postcardEarned, postcardsEarned } from './logic.js';
 import { drawPanel } from './scenes.js';
 import { sfx, toggleMute, isMuted } from './audio.js';
 
@@ -17,25 +20,34 @@ const params = new URLSearchParams(location.search);
 const shot = params.get('shot');
 const baseSeed = Number(params.get('seed')) || 20261215;
 
-let screen = 'title'; // title | map | play
+let screen = 'title'; // title | map | album | play
 let overlay = null;   // null | pause | help | complete | gameover
 let levelIndex = 0, twin = null, seed = baseSeed, mode = 'voyage'; // voyage | daily
 let levelTime = 120, levelTitle = '', levelSub = '';
 let timeLeft = 0, score = 0, totalScore = 0, streak = 0, bestStreak = 0, mistakes = 0, hintsLeft = 0, hintsUsed = 0;
 let message = '', messageUntil = 0, lastTickSec = -1, shakeUntil = 0;
 let particles = [], wrongMarks = [], hintRing = null, foundAt = new Map(), revealAll = false;
+let popups = [], crackedHeart = -1, heartShakeAt = 0, lastTier = 'Spark';
 let buttons = [], focusIdx = 0, hover = null, completeInfo = null, loseReason = '';
 let magOn = false, shiftDown = false, mouse = { x: W / 2, y: H / 2 };
 let toast = null, newlyEarned = [];
 let progress = loadProgress();
+let zen = !!progress.zen; // Zen: no timer, no heart loss, no game over
 
 function loadProgress() {
   try {
-    const p = JSON.parse(localStorage.getItem('twin-lanterns-v2') || '{}');
-    return { unlocked: p.unlocked || 1, stars: p.stars || {}, best: p.best || 0, ach: p.ach || {}, dailyDone: p.dailyDone || '' };
-  } catch { return { unlocked: 1, stars: {}, best: 0, ach: {}, dailyDone: '' }; }
+    const p = JSON.parse(localStorage.getItem('twin-lanterns-v3') || localStorage.getItem('twin-lanterns-v2') || '{}');
+    return { unlocked: p.unlocked || 1, stars: p.stars || {}, best: p.best || 0, ach: p.ach || {}, dailyDone: p.dailyDone || '', zen: !!p.zen };
+  } catch { return { unlocked: 1, stars: {}, best: 0, ach: {}, dailyDone: '', zen: false }; }
 }
-function saveProgress() { try { localStorage.setItem('twin-lanterns-v2', JSON.stringify(progress)); } catch { /* private mode */ } }
+function saveProgress() { try { localStorage.setItem('twin-lanterns-v3', JSON.stringify(progress)); } catch { /* private mode */ } }
+function setZen(on) {
+  zen = on; progress.zen = on; saveProgress();
+  say(on ? '🌿 Zen mode — no timer, no heart loss. Just look.' : '⏱ Timed mode — beat the lantern light!');
+}
+function addPopup(x, y, label, color, big = false) {
+  popups.push({ x, y, label, color, big, at: performance.now(), ttl: shot ? 600000 : 1350 });
+}
 function setStatus(s) { statusEl.textContent = s; }
 window.onerror = (msg) => { setStatus('ERROR ' + msg); };
 
@@ -74,23 +86,35 @@ function beginPlay(keepTotal) {
   timeLeft = levelTime; score = 0; streak = 0; bestStreak = 0; mistakes = 0; hintsUsed = 0;
   if (!keepTotal) totalScore = 0;
   particles = []; wrongMarks = []; hintRing = null; foundAt = new Map(); revealAll = false;
+  popups = []; crackedHeart = -1; lastTier = 'Spark';
   overlay = null; screen = 'play'; completeInfo = null; lastTickSec = -1; newlyEarned = [];
 }
 function say(s, ms = 3400) { message = s; messageUntil = performance.now() + ms; }
 
 function markFound(d, now) {
   d.found = true; foundAt.set(d.id, now);
+  if (hintRing && hintRing.id === d.id) hintRing = null;
   const pts = findPoints(streak); streak++; bestStreak = Math.max(bestStreak, streak);
   score += pts;
-  for (const p of PANELS) burst(p.x + d.x, p.y + d.y);
+  const tier = comboTier(streak);
+  for (const p of PANELS) {
+    burst(p.x + d.x, p.y + d.y);
+    addPopup(p.x + d.x, p.y + d.y - d.r - 16, `+${pts}`, tier.color, streak >= 4);
+  }
+  if (tier.name !== lastTier && streak >= 2) {
+    addPopup(W / 2, 150, `${tier.icon} ${tier.name} combo ×${streak}!`, tier.color, true);
+    sfx.combo(COMBO_TIER_INDEX(tier));
+  }
+  lastTier = tier.name;
   sfx.find(streak);
   earn('first-find');
   if (streak >= 3) earn('streak-3');
   if (streak >= 6) earn('streak-6');
   if (magActive()) earn('magnifier');
-  say(`Found! ${d.label}  +${pts}${streak >= 2 ? `  ·  streak ×${streak}` : ''}   ·   ${remaining()} remaining`);
+  say(`Found! ${d.label}  +${pts}${streak >= 2 ? `  ·  ${tier.icon} ${tier.name} combo ×${streak}` : ''}   ·   ${remaining()} remaining`);
   if (remaining() === 0) completeLevel();
 }
+const COMBO_TIER_INDEX = (tier) => Math.max(0, ['Spark', 'Ember', 'Flame', 'Blaze'].indexOf(tier.name));
 function burst(x, y) {
   for (let i = 0; i < 26; i++) {
     const a = Math.random() * Math.PI * 2, v = 46 + Math.random() * 170;
@@ -98,10 +122,11 @@ function burst(x, y) {
   }
 }
 function completeLevel() {
-  const timeBonus = Math.ceil(timeLeft) * SCORE.timePerSec;
+  const timeBonus = zen ? 0 : Math.ceil(timeLeft) * SCORE.timePerSec;
   score += timeBonus; totalScore += score;
-  const stars = starsFor({ mistakes, hintsUsed, timeLeft, timeTotal: levelTime });
-  const grade = gradeFor({ mistakes, hintsUsed, timeLeft, timeTotal: levelTime, diffs: twin.diffs.length });
+  const effLeft = zen ? levelTime * 0.5 : timeLeft; // Zen: neutral speed for stars/grade
+  const stars = starsFor({ mistakes, hintsUsed, timeLeft: effLeft, timeTotal: levelTime });
+  const grade = gradeFor({ mistakes, hintsUsed, timeLeft: effLeft, timeTotal: levelTime, diffs: twin.diffs.length });
   const accuracy = Math.round((twin.diffs.length / Math.max(1, twin.diffs.length + mistakes)) * 100);
   completeInfo = { timeBonus, stars, grade, accuracy, score, timeLeft: Math.ceil(timeLeft) };
   if (mode === 'voyage') {
@@ -111,10 +136,13 @@ function completeLevel() {
     const done = Object.keys(progress.stars).length;
     if (done >= 6) earn('half-voyage');
     if (done >= LEVELS.length) earn('full-voyage');
+    if (postcardsEarned(progress.stars) >= POSTCARDS.length) earn('postcard');
+    else if (POSTCARDS.some((c) => postcardEarned(c, progress.stars) && (c.level === levelIndex || c.level + 6 === levelIndex))) sfx.stamp();
   } else {
     progress.dailyDone = dailySpec().key;
     earn('daily');
   }
+  if (zen) earn('zen');
   if (hintsUsed === 0) earn('no-hint');
   if (mistakes === 0 && hintsUsed === 0) earn('perfect');
   if (stars === 3) earn('three-stars');
@@ -130,14 +158,24 @@ function gameOver(reason) {
 }
 function useHint(now) {
   if (overlay || screen !== 'play') return;
+  // Staged hint: pressing H again while a ring is up narrows it (stage 1→3)
+  // for a smaller fee and no extra hint spent.
+  if (hintRing && now < hintRing.until && hintRing.stage < HINT_RADII.length - 1) {
+    hintRing.stage++;
+    hintRing.until = now + 3400;
+    score = Math.max(0, score + SCORE.hintNarrow);
+    sfx.hint();
+    say(`Hint narrowed ${hintRing.stage + 1}/${HINT_RADII.length} — the ring tightens…  (${SCORE.hintNarrow})`);
+    return;
+  }
   if (hintsLeft <= 0) { say('No hints left — try the magnifier (Z)!'); sfx.wrong(); return; }
   const open = twin.diffs.filter((d) => !d.found);
   if (!open.length) return;
   const d = open[Math.floor(Math.random() * open.length)];
-  hintsLeft--; hintsUsed++; score = Math.max(0, score + SCORE.hint); streak = 0;
-  hintRing = { x: d.x, y: d.y, until: now + 2600 };
+  hintsLeft--; hintsUsed++; score = Math.max(0, score + SCORE.hint); streak = 0; lastTier = 'Spark';
+  hintRing = { id: d.id, x: d.x, y: d.y, stage: 0, until: now + 3400 };
   sfx.hint();
-  say(`Hint ring: look ${d.y < PANEL_H / 3 ? 'high' : d.y > (PANEL_H * 2) / 3 ? 'low' : 'mid-scene'}, ${d.x < PANEL_W / 3 ? 'left' : d.x > (PANEL_W * 2) / 3 ? 'right' : 'centre'}  (${SCORE.hint})`);
+  say(`Hint 1/${HINT_RADII.length}: look ${d.y < PANEL_H / 3 ? 'high' : d.y > (PANEL_H * 2) / 3 ? 'low' : 'mid-scene'}, ${d.x < PANEL_W / 3 ? 'left' : d.x > (PANEL_W * 2) / 3 ? 'right' : 'centre'} — press H again to narrow  (${SCORE.hint})`);
 }
 function panelClick(mx, my, now) {
   if (screen !== 'play' || overlay) return;
@@ -147,13 +185,17 @@ function panelClick(mx, my, now) {
       const d = hitDiff(twin.diffs, mx - p.x, my - p.y);
       if (d) markFound(d, now);
       else {
-        mistakes++; streak = 0; score = Math.max(0, score + SCORE.misclick);
-        timeLeft = Math.max(0, timeLeft - SCORE.wrongTime);
+        mistakes++; streak = 0; lastTier = 'Spark'; score = Math.max(0, score + SCORE.misclick);
+        if (!zen) timeLeft = Math.max(0, timeLeft - SCORE.wrongTime);
         wrongMarks.push({ x: mx, y: my, at: now });
-        shakeUntil = now + 260; sfx.wrong();
-        say(mistakes >= 5 ? 'The lanterns gutter out…' : `Not there! ${SCORE.misclick} pts, −${SCORE.wrongTime}s · ${5 - mistakes} hearts left`);
-        if (mistakes >= 5) gameOver('Five wrong guesses snuffed the lanterns.');
-        else if (timeLeft <= 0) gameOver('The penalty ate the last of the light.');
+        addPopup(mx, my - 26, `${SCORE.misclick}`, '#ff5964');
+        shakeUntil = now + 300; heartShakeAt = now;
+        if (!zen) crackedHeart = 5 - mistakes; // the heart just lost stays cracked
+        sfx.wrong(); if (!zen) sfx.crack();
+        if (zen) say(`Not there! ${SCORE.misclick} pts · 🌿 Zen — no heart lost, keep looking`);
+        else say(mistakes >= 5 ? 'The lanterns gutter out…' : `Not there! ${SCORE.misclick} pts, −${SCORE.wrongTime}s · 💔 ${5 - mistakes} hearts left`);
+        if (!zen && mistakes >= 5) gameOver('Five wrong guesses snuffed the lanterns.');
+        else if (!zen && timeLeft <= 0) gameOver('The penalty ate the last of the light.');
       }
       return;
     }
@@ -273,13 +315,21 @@ function drawMarkers(t) {
     }
   }
   if (hintRing && t < hintRing.until) {
-    const pulse = 60 + Math.sin(t * 0.012) * 10;
-    const hx = Math.max(66, Math.min(PANEL_W - 66, hintRing.x));
-    const hy = Math.max(66, Math.min(PANEL_H - 66, hintRing.y));
+    const base = hintRadius(hintRing.stage);
+    const pulse = base + Math.sin(t * 0.012) * 6;
+    const hx = Math.max(base, Math.min(PANEL_W - base, hintRing.x));
+    const hy = Math.max(base + 24, Math.min(PANEL_H - base - 24, hintRing.y));
     for (const p of PANELS) {
       ctx.beginPath(); ctx.arc(p.x + hx, p.y + hy, pulse, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(255,209,102,0.95)'; ctx.lineWidth = 3.6; ctx.setLineDash([10, 8]); ctx.stroke(); ctx.setLineDash([]);
-      text('?', p.x + hx, p.y + hy - pulse - 11, 25, '#ffd166');
+      ctx.fillStyle = 'rgba(255,209,102,0.07)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(255,209,102,0.95)'; ctx.lineWidth = 3.8; ctx.setLineDash([11, 8]); ctx.stroke(); ctx.setLineDash([]);
+      // stage pips: how tight the ring has narrowed
+      for (let s = 0; s < HINT_RADII.length; s++) {
+        ctx.beginPath(); ctx.arc(p.x + hx - 18 + s * 18, p.y + hy - pulse - 14, 5.4, 0, Math.PI * 2);
+        ctx.fillStyle = s <= hintRing.stage ? '#ffd166' : 'rgba(255,243,214,0.3)'; ctx.fill();
+      }
+      pill(p.x + hx - 42, p.y + hy + pulse + 4, 84, 22, 'rgba(18,14,42,0.82)');
+      text(`hint ${hintRing.stage + 1}/${HINT_RADII.length}`, p.x + hx, p.y + hy + pulse + 15, 13.5, '#ffd166', 'center', 700, 'Verdana, sans-serif');
     }
   }
   for (const m of wrongMarks) {
@@ -295,42 +345,90 @@ function drawMarkers(t) {
     ctx.fillStyle = pt.c; ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2); ctx.fill();
   }
   ctx.globalAlpha = 1;
+  drawPopups(t);
+}
+// Floating score popups: +pts rises from each find on both panels, combo
+// tier-ups headline centre screen, wrong clicks flash their penalty.
+function drawPopups(t) {
+  for (const pp of popups) {
+    const age = (t - pp.at) / pp.ttl;
+    if (age < 0 || age > 1) continue;
+    const rise = shot ? 10 : age * 46;
+    const scale = pp.big ? 1 + Math.max(0, 0.35 - age * 1.4) : 1;
+    ctx.globalAlpha = shot ? 1 : Math.min(1, (1 - age) * 2.4);
+    const size = (pp.big ? 27 : 21) * scale;
+    ctx.font = `800 ${size}px Verdana, sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(18,14,42,0.9)';
+    ctx.strokeText(pp.label, pp.x, pp.y - rise);
+    ctx.fillStyle = pp.color; ctx.fillText(pp.label, pp.x, pp.y - rise);
+  }
+  ctx.globalAlpha = 1;
 }
 function drawHUD(t) {
-  text(`✦ ${levelTitle}`, 28, 40, 22.5, '#ffe9a8', 'left');
-  text(levelSub, 28, 68, 15.5, 'rgba(255,243,214,0.75)', 'left', 400, 'Verdana, sans-serif');
-  pill(438, 22, 404, 58, 'rgba(18,14,42,0.88)', '#ffd166');
-  text(`Found ${foundCount()} / ${twin.diffs.length}`, 548, 52, 27, '#7bf1d3');
-  text(`·  ${remaining()} remaining`, 716, 52, 24, remaining() <= 2 ? '#ffd166' : '#fff3d6');
+  text(`✦ ${levelTitle}`, 28, 38, 23, '#ffe9a8', 'left');
+  text(levelSub, 28, 66, 15.5, 'rgba(255,243,214,0.75)', 'left', 400, 'Verdana, sans-serif');
+  // big centre counter — the spot-the-difference state at a glance
+  pill(422, 16, 436, 64, 'rgba(18,14,42,0.92)', '#ffd166');
+  text(`Found ${foundCount()} / ${twin.diffs.length}`, 540, 49, 31, '#7bf1d3');
+  text(`·  ${remaining()} remaining`, 724, 49, 26, remaining() <= 2 ? '#ffd166' : '#fff3d6');
   twin.diffs.forEach((d, i) => {
-    const x = 640 - (twin.diffs.length - 1) * 11 + i * 22;
-    ctx.beginPath(); ctx.arc(x, 94, 6.4, 0, Math.PI * 2);
+    const x = 640 - (twin.diffs.length - 1) * 11.5 + i * 23;
+    ctx.beginPath(); ctx.arc(x, 93, 7, 0, Math.PI * 2);
     ctx.fillStyle = d.found ? '#12b886' : 'rgba(255,243,214,0.25)'; ctx.fill();
     ctx.strokeStyle = d.found ? '#7bf1d3' : 'rgba(255,226,160,0.6)'; ctx.lineWidth = 1.6; ctx.stroke();
-    if (d.found) text('✓', x, 94.5, 10, '#ffffff');
+    if (d.found) text('✓', x, 93.5, 11, '#ffffff');
   });
-  text(`Score ${overlay === 'complete' ? totalScore : score + totalScore}`, 1252, 38, 22, '#fff3d6', 'right');
-  let hearts = '';
-  for (let i = 0; i < 5; i++) hearts += i < 5 - mistakes ? '♥' : '♡';
-  text(hearts, 1252, 66, 21, mistakes >= 4 ? '#ff5964' : '#ff8fab', 'right', 700, 'Verdana, sans-serif');
-  const frac = Math.max(0, timeLeft / levelTime);
-  pill(24, 86, 380, 13, 'rgba(255,243,214,0.16)');
-  if (frac > 0) { rr(24, 86, Math.max(13, 380 * frac), 13, 6.5); ctx.fillStyle = frac < 0.2 ? '#ff5964' : frac < 0.45 ? '#ffb84d' : '#7bf1d3'; ctx.fill(); }
-  text(`⏱ ${fmtTime(timeLeft)}`, 416, 93, 17, frac < 0.2 && Math.sin(t * 0.02) > 0 ? '#ff5964' : '#fff3d6', 'left', 700, 'Verdana, sans-serif');
-  text(streak >= 2 ? `🔥 streak ×${streak} (+${findPoints(streak)} next)` : `streak ×${streak}`, 876, 93, 15.5, streak >= 2 ? '#ffd166' : 'rgba(255,243,214,0.55)', 'left', 700, 'Verdana, sans-serif');
+  text(`Score ${overlay === 'complete' ? totalScore : score + totalScore}`, 1252, 36, 23, '#fff3d6', 'right');
+  // hearts, drawn one by one so a lost heart can crack and shake
+  for (let i = 0; i < 5; i++) {
+    const hx = 1252 - (4 - i) * 27;
+    const alive = zen || i < 5 - mistakes;
+    const shaking = i === crackedHeart && t - heartShakeAt < 650;
+    const off = shaking ? Math.sin(t * 0.09) * 3 : 0;
+    text(alive ? '♥' : '♡', hx + off, 66, 24, alive ? (mistakes >= 4 && !zen ? '#ff5964' : '#ff8fab') : 'rgba(255,243,214,0.4)', 'center', 700, 'Verdana, sans-serif');
+    if (i === crackedHeart && !alive) {
+      ctx.strokeStyle = '#fff3d6'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(hx + off - 2, 56); ctx.lineTo(hx + off + 2, 63); ctx.lineTo(hx + off - 3, 69); ctx.lineTo(hx + off + 1, 76);
+      ctx.stroke();
+    }
+  }
+  if (zen) {
+    pill(24, 82, 380, 20, 'rgba(46,125,93,0.5)', '#7bf1d3');
+    text('🌿 ZEN · no timer · no heart loss  (N)', 214, 92, 14.5, '#d8fff2', 'center', 700, 'Verdana, sans-serif');
+  } else {
+    const frac = Math.max(0, timeLeft / levelTime);
+    pill(24, 84, 330, 15, 'rgba(255,243,214,0.16)');
+    if (frac > 0) { rr(24, 84, Math.max(15, 330 * frac), 15, 7.5); ctx.fillStyle = frac < 0.2 ? '#ff5964' : frac < 0.45 ? '#ffb84d' : '#7bf1d3'; ctx.fill(); }
+    text(`⏱ ${fmtTime(timeLeft)}`, 364, 92, 18, frac < 0.2 && Math.sin(t * 0.02) > 0 ? '#ff5964' : '#fff3d6', 'left', 700, 'Verdana, sans-serif');
+  }
+  // combo flame meter: tier name + six segments + next-find value
+  const tier = comboTier(streak), segs = comboSegments(streak);
+  const flicker = streak >= 2 ? Math.sin(t * 0.02) * 1.6 : 0;
+  text(`${tier.icon}`, 884, 92 + flicker * 0.4, 19 + flicker, tier.color, 'left', 700, 'Verdana, sans-serif');
+  text(streak >= 2 ? `${tier.name} ×${streak}` : 'combo', 912, 92, 15.5, streak >= 2 ? tier.color : 'rgba(255,243,214,0.55)', 'left', 700, 'Verdana, sans-serif');
+  for (let i = 0; i < 6; i++) {
+    const sx = 1002 + i * 21;
+    rr(sx, 85, 17, 14, 4);
+    ctx.fillStyle = i < segs ? tier.color : 'rgba(255,243,214,0.16)'; ctx.fill();
+    if (i < segs) { ctx.strokeStyle = 'rgba(255,255,255,0.65)'; ctx.lineWidth = 1.2; ctx.stroke(); }
+  }
+  text(`+${findPoints(streak)} next`, 1136, 92, 15, tier.color, 'left', 700, 'Verdana, sans-serif');
 }
 function drawBottomBar(t) {
   pill(24, 620, 1232, 84, 'rgba(18,14,42,0.78)', 'rgba(255,226,160,0.4)');
-  button(38, 638, 138, 48, `💡 Hint (${hintsLeft}) H`, () => useHint(performance.now()), { size: 16.5 });
-  button(186, 638, 168, 48, magOn ? '🔎 Lens ON  Z' : '🔎 Lens  Z', () => { magOn = !magOn; sfx.click(); say(magOn ? 'Magnifier on — both panels zoom together. Click through the lens!' : 'Magnifier off'); }, { size: 16.5, active: magOn });
-  button(364, 638, 118, 48, '⏸ Pause  P', () => { overlay = 'pause'; focusIdx = 0; sfx.click(); }, { size: 16.5 });
-  button(492, 638, 132, 48, '↻ Restart  R', () => { sfx.click(); if (mode === 'daily') startDaily(); else startLevel(levelIndex, true); }, { size: 16.5 });
-  button(634, 638, 104, 48, '🗺 Map', () => { sfx.click(); screen = 'map'; overlay = null; focusIdx = 0; }, { size: 16.5 });
-  button(748, 638, 124, 48, isMuted() ? '🔇 Sound  M' : '🔊 Sound  M', () => { toggleMute(); }, { size: 16.5 });
+  button(36, 638, 126, 48, `💡 Hint (${hintsLeft}) H`, () => useHint(performance.now()), { size: 15.5 });
+  button(172, 638, 152, 48, magOn ? '🔎 Lens ON  Z' : '🔎 Lens  Z', () => { magOn = !magOn; sfx.click(); say(magOn ? 'Magnifier on — both panels zoom together. Click through the lens!' : 'Magnifier off'); }, { size: 15.5, active: magOn });
+  button(334, 638, 122, 48, zen ? '🌿 Zen ON  N' : '🌿 Zen  N', () => { sfx.click(); setZen(!zen); }, { size: 15.5, active: zen });
+  button(466, 638, 108, 48, '⏸ Pause  P', () => { overlay = 'pause'; focusIdx = 0; sfx.click(); }, { size: 15.5 });
+  button(584, 638, 122, 48, '↻ Restart  R', () => { sfx.click(); if (mode === 'daily') startDaily(); else startLevel(levelIndex, true); }, { size: 15.5 });
+  button(716, 638, 96, 48, '🗺 Map', () => { sfx.click(); screen = 'map'; overlay = null; focusIdx = 0; }, { size: 15.5 });
+  button(822, 638, 112, 48, isMuted() ? '🔇 Sound  M' : '🔊 Sound  M', () => { toggleMute(); }, { size: 15 });
   const msg = t < messageUntil ? message : 'Click a difference — Z for the magnifier.';
-  text(msg, 1064, 646, 15.5, '#ffe9a8', 'center', 600, 'Verdana, sans-serif');
-  text('Mouse mark · Z / Shift lens · H hint · P pause · R restart', 1064, 674, 13, 'rgba(255,243,214,0.65)', 'center', 400, 'Verdana, sans-serif');
-  text('Arrow keys + Enter work in menus', 1064, 693, 12.5, 'rgba(255,243,214,0.5)', 'center', 400, 'Verdana, sans-serif');
+  text(msg.length > 44 ? msg.slice(0, 43) + '…' : msg, 1096, 646, 13.5, '#ffe9a8', 'center', 600, 'Verdana, sans-serif');
+  text('Mark · Z lens · H hint×3 · N zen · P pause · R restart', 1096, 674, 12.5, 'rgba(255,243,214,0.65)', 'center', 400, 'Verdana, sans-serif');
+  text('Arrow keys + Enter work in menus', 1096, 693, 12, 'rgba(255,243,214,0.5)', 'center', 400, 'Verdana, sans-serif');
 }
 function drawToast(t) {
   if (!toast || t > toast.until || overlay) return;
@@ -344,10 +442,16 @@ function drawPlay(t) {
   ctx.save();
   if (t < shakeUntil) ctx.translate(Math.sin(t * 0.09) * 5, Math.cos(t * 0.11) * 3);
   renderPanels(t);
-  pill(PANELS[0].x + 14, PANELS[0].y + PANEL_H - 44, 118, 30, 'rgba(18,14,42,0.72)');
-  text('◐ ORIGINAL', PANELS[0].x + 73, PANELS[0].y + PANEL_H - 28, 14.5, '#ffe9a8', 'center', 700, 'Verdana, sans-serif');
-  pill(PANELS[1].x + PANEL_W - 132, PANELS[1].y + PANEL_H - 44, 118, 30, 'rgba(18,14,42,0.72)');
-  text('TWIN ◑', PANELS[1].x + PANEL_W - 73, PANELS[1].y + PANEL_H - 28, 14.5, '#7bf1d3', 'center', 700, 'Verdana, sans-serif');
+  // big corner labels so the pair reads instantly: ORIGINAL vs TWIN
+  pill(PANELS[0].x + 14, PANELS[0].y + 14, 158, 38, 'rgba(18,14,42,0.82)', 'rgba(255,226,160,0.8)');
+  text('◐ ORIGINAL', PANELS[0].x + 93, PANELS[0].y + 34, 18, '#ffe9a8', 'center', 800, 'Verdana, sans-serif');
+  pill(PANELS[1].x + PANEL_W - 172, PANELS[1].y + 14, 158, 38, 'rgba(18,14,42,0.82)', 'rgba(123,241,211,0.85)');
+  text('TWIN ◑', PANELS[1].x + PANEL_W - 93, PANELS[1].y + 34, 18, '#7bf1d3', 'center', 800, 'Verdana, sans-serif');
+  // centre seam badge: the two paintings are a pair
+  ctx.beginPath(); ctx.arc(W / 2, PANELS[0].y + PANEL_H / 2, 21, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(18,14,42,0.92)'; ctx.fill();
+  ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 2.6; ctx.stroke();
+  text('🏮', W / 2, PANELS[0].y + PANEL_H / 2 + 1, 19, '#ffe9a8', 'center', 400, 'Verdana, sans-serif');
   drawMarkers(t);
   drawMagnifier();
   ctx.restore();
@@ -382,10 +486,12 @@ function drawOverlay(t) {
       '🔎 Magnifier (Z, or hold Shift): a 2.1× lens zooms BOTH panels in sync —',
       'move the mouse and compare through the glass, click to mark.',
       '',
-      `Find: +${SCORE.find} pts (+streak bonus)   ·   Wrong click: ${SCORE.misclick} pts, −${SCORE.wrongTime}s, one heart`,
-      `Hint (H): −${-SCORE.hint} pts, circles the neighbourhood   ·   Finish: +${SCORE.timePerSec} per second left`,
-      'Twelve scenes, six places, plus a daily twin. Earn stars, grades',
-      'and achievements; five wrong guesses snuff the lanterns.',
+      `Find: +${SCORE.find} pts, combo flame tiers add up to +${6 * SCORE.streakStep} more`,
+      `Wrong click: ${SCORE.misclick} pts, −${SCORE.wrongTime}s, one cracked heart (five = lights out)`,
+      `Hint (H): −${-SCORE.hint} pts; press H again to narrow the ring twice (−${-SCORE.hintNarrow} each)`,
+      '🌿 Zen mode (N): no timer, no heart loss — just look.',
+      'Twelve scenes, six places, a daily twin, a lantern-trail map and',
+      'a postcard album: finish a place to earn its stamped postcard.',
     ];
     lines.forEach((l, i) => text(l, W / 2, y + 104 + i * 31, 17.5, '#fff3d6', 'center', 400, 'Verdana, sans-serif'));
     button(x + 240, y + 452, 280, 54, 'Got it!', () => { overlay = null; }, { primary: true, size: 21 });
@@ -401,7 +507,7 @@ function drawOverlay(t) {
     const rows = [
       ['Differences found', `${twin.diffs.length} / ${twin.diffs.length}  ·  0 remaining`],
       ['Accuracy · best streak', `${completeInfo.accuracy}%  ·  ×${bestStreak}`],
-      [`Time bonus (${completeInfo.timeLeft}s left)`, `+${completeInfo.timeBonus}`],
+      [zen ? '🌿 Zen finish (no time bonus)' : `Time bonus (${completeInfo.timeLeft}s left)`, `+${completeInfo.timeBonus}`],
       ['Mistakes / hints', `${mistakes} / ${hintsUsed}`],
       ['Level score', `${completeInfo.score}`],
       [mode === 'daily' ? 'Daily total' : 'Voyage total', `${totalScore}`],
@@ -459,13 +565,15 @@ function drawTitle(t) {
   });
   text('✦ THE TWIN LANTERNS ✦', W / 2, 78, 56, '#ffe9a8');
   text('Spot the difference across six painted places — harbour to night market', W / 2, 122, 20.5, '#fff3d6', 'center', 400);
-  pill(300, 552, 680, 46, 'rgba(18,14,42,0.9)', '#ffd166');
-  text('12 scenes · 🔎 synced magnifier · 📅 daily twin · stars, grades & achievements', W / 2, 576, 17.5, '#7bf1d3', 'center', 600, 'Verdana, sans-serif');
-  button(268, 614, 180, 56, '▶  Play', () => { sfx.click(); startLevel(Math.min(progress.unlocked - 1, LEVELS.length - 1)); }, { primary: true, size: 23 });
-  button(462, 614, 196, 56, '🗺  Level map', () => { sfx.click(); screen = 'map'; focusIdx = 0; }, { size: 20 });
+  pill(252, 548, 776, 46, 'rgba(18,14,42,0.9)', '#ffd166');
+  text('12 scenes · 🔎 synced magnifier · 🔥 combo flames · 💌 postcard album · 🌿 Zen mode', W / 2, 572, 17.5, '#7bf1d3', 'center', 600, 'Verdana, sans-serif');
+  button(178, 610, 164, 56, '▶  Play', () => { sfx.click(); startLevel(Math.min(progress.unlocked - 1, LEVELS.length - 1)); }, { primary: true, size: 23 });
+  button(356, 610, 178, 56, '🗺  Level map', () => { sfx.click(); screen = 'map'; focusIdx = 0; }, { size: 19 });
   const dailyDone = progress.dailyDone === dailySpec().key;
-  button(672, 614, 196, 56, dailyDone ? '📅 Daily ✓' : '📅  Daily twin', () => { sfx.click(); startDaily(); }, { size: 20 });
-  button(882, 614, 196, 56, '❓ How to play', () => { overlay = 'help'; focusIdx = 0; }, { size: 19 });
+  button(548, 610, 178, 56, dailyDone ? '📅 Daily ✓' : '📅  Daily twin', () => { sfx.click(); startDaily(); }, { size: 19 });
+  button(740, 610, 178, 56, `💌  Album ${postcardsEarned(progress.stars)}/6`, () => { sfx.click(); screen = 'album'; focusIdx = 0; }, { size: 19 });
+  button(932, 610, 178, 56, '❓ How to play', () => { overlay = 'help'; focusIdx = 0; }, { size: 18 });
+  button(1052, 30, 200, 46, zen ? '🌿 Zen ON  N' : '🌿 Zen mode  N', () => { sfx.click(); setZen(!zen); }, { size: 16, active: zen });
   // achievement shelf
   const earned = ACHIEVEMENTS.filter((a) => progress.ach[a.id]).length;
   text(`🏆 ${earned}/${ACHIEVEMENTS.length}`, 486, 694, 16, '#ffd166', 'center', 700, 'Verdana, sans-serif');
@@ -474,7 +582,8 @@ function drawTitle(t) {
     text(a.icon, 536 + i * 26, 694, 16, '#fff3d6', 'center', 400, 'Verdana, sans-serif');
     ctx.globalAlpha = 1;
   });
-  if (progress.best) text(`Best voyage: ${progress.best}`, 1156, 642, 15.5, 'rgba(255,243,214,0.85)', 'center', 600, 'Verdana, sans-serif');
+  if (progress.best) text(`Best voyage: ${progress.best}`, 1046, 694, 15.5, 'rgba(255,243,214,0.85)', 'center', 600, 'Verdana, sans-serif');
+  text(`💌 postcards ${postcardsEarned(progress.stars)}/6`, 268, 694, 15.5, '#ff8fab', 'center', 600, 'Verdana, sans-serif');
   if (overlay === 'help') drawOverlay(t);
 }
 function renderPanelsAt(t, oy) {
@@ -487,8 +596,9 @@ function renderPanelsAt(t, oy) {
   }
 }
 function drawMap(t) {
-  text('🗺 The Twin Lantern Voyage', W / 2, 66, 40, '#ffe9a8');
-  text('Twelve scenes, six places — every card is a real preview of its painting', W / 2, 104, 17.5, 'rgba(255,243,214,0.85)', 'center', 400, 'Verdana, sans-serif');
+  text('🗺 The Twin Lantern Voyage', W / 2, 52, 40, '#ffe9a8');
+  text('Follow the lantern trail — twelve scenes, six places, every card a real preview', W / 2, 88, 17.5, 'rgba(255,243,214,0.85)', 'center', 400, 'Verdana, sans-serif');
+  drawLanternTrail(t, 116);
   LEVELS.forEach((lv, i) => {
     const x = 34 + (i % 4) * 308, y = 130 + Math.floor(i / 4) * 172, w = 292, h = 158;
     const locked = i >= progress.unlocked;
@@ -518,9 +628,98 @@ function drawMap(t) {
     text('★★★'.slice(0, stars) + '☆☆☆'.slice(0, 3 - stars), x + 176, y + 132, 19, '#ffd166', 'left');
     if (!locked) buttons.push({ x, y, w, h, action: () => { sfx.unlock(); startLevel(i); }, label: lv.name });
   });
-  button(352, 652, 260, 50, '← Back to title', () => { screen = 'title'; focusIdx = 0; }, { size: 19 });
-  button(632, 652, 260, 50, '📅 Daily twin', () => { sfx.click(); startDaily(); }, { size: 19 });
+  // dashed golden trail linking the scene badges in voyage order
+  ctx.strokeStyle = 'rgba(255,209,102,0.55)'; ctx.lineWidth = 3; ctx.setLineDash([2, 9]); ctx.lineCap = 'round';
+  ctx.beginPath();
+  LEVELS.forEach((lv, i) => {
+    const x = 34 + (i % 4) * 308 + 32, y = 130 + Math.floor(i / 4) * 172 + 32;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.stroke(); ctx.setLineDash([]);
+  button(222, 652, 260, 50, '← Back to title', () => { screen = 'title'; focusIdx = 0; }, { size: 19 });
+  button(502, 652, 260, 50, `💌 Postcard album ${postcardsEarned(progress.stars)}/6`, () => { sfx.click(); screen = 'album'; focusIdx = 0; }, { size: 18 });
+  button(782, 652, 260, 50, '📅 Daily twin', () => { sfx.click(); startDaily(); }, { size: 19 });
   void t;
+}
+// The lantern trail: twelve lanterns on a string, lit gold where a scene is
+// complete, mint for the next stop, dim beyond. Shared by map and album.
+function drawLanternTrail(t, y) {
+  const x0 = 190, x1 = W - 190;
+  ctx.strokeStyle = 'rgba(255,226,160,0.4)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(x0 - 26, y - 8);
+  ctx.quadraticCurveTo(W / 2, y + 14, x1 + 26, y - 8); ctx.stroke();
+  LEVELS.forEach((lv, i) => {
+    const u = i / (LEVELS.length - 1);
+    const x = x0 + u * (x1 - x0);
+    const yy = y - 8 + Math.sin(u * Math.PI) * 11 + Math.sin(t * 0.002 + i * 1.3) * 1.6;
+    const done = (progress.stars[i] || 0) > 0;
+    const next = i === progress.unlocked - 1 && !done;
+    if (done || next) {
+      const g = ctx.createRadialGradient(x, yy + 8, 1, x, yy + 8, 24);
+      g.addColorStop(0, done ? 'rgba(255,205,110,0.55)' : 'rgba(123,241,211,0.5)');
+      g.addColorStop(1, 'rgba(255,205,110,0)');
+      ctx.fillStyle = g; ctx.fillRect(x - 24, yy - 16, 48, 48);
+    }
+    ctx.fillStyle = done ? '#ffb84d' : next ? '#7bf1d3' : 'rgba(120,112,160,0.55)';
+    ctx.beginPath(); ctx.ellipse(x, yy + 8, 9, 11, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffd166'; ctx.fillRect(x - 3.4, yy - 5, 6.8, 3);
+    text(`${i + 1}`, x, yy + 27, 11.5, done ? '#ffd166' : 'rgba(255,243,214,0.55)', 'center', 700, 'Verdana, sans-serif');
+  });
+}
+// Postcard album: one stamped card per place, earned by completing either
+// visit. Unearned cards stay as dim silhouettes with a hint of where to go.
+function drawAlbum(t) {
+  text('💌 The Postcard Album', W / 2, 52, 40, '#ffe9a8');
+  text(`Finish a place to earn its stamped postcard — ${postcardsEarned(progress.stars)} of 6 collected`, W / 2, 88, 17.5, 'rgba(255,243,214,0.85)', 'center', 400, 'Verdana, sans-serif');
+  drawLanternTrail(t, 116);
+  POSTCARDS.forEach((card, i) => {
+    const x = 44 + (i % 3) * 408, y = 152 + Math.floor(i / 3) * 244, w = 384, h = 226;
+    const earned = postcardEarned(card, progress.stars);
+    const stars = Math.max(progress.stars[card.level] || 0, progress.stars[card.level + 6] || 0);
+    ctx.save();
+    ctx.translate(x + w / 2, y + h / 2); ctx.rotate((i % 2 ? 1 : -1) * 0.012);
+    rr(-w / 2, -h / 2, w, h, 12);
+    ctx.fillStyle = earned ? '#fff6e0' : 'rgba(36,30,72,0.95)'; ctx.fill();
+    ctx.strokeStyle = earned ? '#e8c98a' : 'rgba(255,243,214,0.3)'; ctx.lineWidth = 2.4; ctx.stroke();
+    // photo window (real scene render)
+    ctx.save();
+    rr(-w / 2 + 14, -h / 2 + 14, 216, 152, 8); ctx.clip();
+    ctx.drawImage(thumbnail(card.level), -w / 2 + 14, -h / 2 + 14, 216, 152);
+    if (!earned) { ctx.fillStyle = 'rgba(14,11,34,0.78)'; ctx.fillRect(-w / 2 + 14, -h / 2 + 14, 216, 152); }
+    ctx.restore();
+    if (!earned) text('🔒', -w / 2 + 122, -h / 2 + 90, 36, '#fff3d6');
+    // stamp with perforated edge
+    const sx = w / 2 - 78, sy = -h / 2 + 14;
+    ctx.fillStyle = earned ? '#ff8fab' : 'rgba(120,112,160,0.5)';
+    ctx.fillRect(sx, sy, 60, 72);
+    ctx.strokeStyle = earned ? '#fff6e0' : 'rgba(255,243,214,0.4)'; ctx.lineWidth = 3; ctx.setLineDash([4, 4]);
+    ctx.strokeRect(sx + 2, sy + 2, 56, 68); ctx.setLineDash([]);
+    text('🏮', sx + 30, sy + 30, 26, '#fff3d6', 'center', 400, 'Verdana, sans-serif');
+    text(earned ? '★'.repeat(stars) + '☆'.repeat(3 - stars) : '· · ·', sx + 30, sy + 58, 13, '#fff6e0', 'center', 700, 'Verdana, sans-serif');
+    // postmark
+    if (earned) {
+      ctx.strokeStyle = 'rgba(90,70,140,0.75)'; ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.arc(sx - 8, sy + 26, 25, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(sx - 8, sy + 26, 19, 0, Math.PI * 2); ctx.stroke();
+      text('TWIN', sx - 8, sy + 21, 10.5, 'rgba(90,70,140,0.85)', 'center', 800, 'Verdana, sans-serif');
+      text('POST', sx - 8, sy + 33, 10.5, 'rgba(90,70,140,0.85)', 'center', 800, 'Verdana, sans-serif');
+    }
+    text(card.place, -w / 2 + 16, h / 2 - 46, 19, earned ? '#4a3418' : 'rgba(255,243,214,0.6)', 'left');
+    const cap = earned ? card.caption : `Complete ${LEVELS[card.level].name} or ${LEVELS[card.level + 6].name} to earn this card.`;
+    wrapText(cap, -w / 2 + 16, h / 2 - 24, 352, 13.5, earned ? 'rgba(74,52,24,0.85)' : 'rgba(255,243,214,0.55)');
+    ctx.restore();
+  });
+  button(352, 652, 260, 50, '← Back to title', () => { screen = 'title'; focusIdx = 0; }, { size: 19 });
+  button(632, 652, 260, 50, '🗺 Level map', () => { sfx.click(); screen = 'map'; focusIdx = 0; }, { size: 19 });
+}
+function wrapText(s, x, y, maxW, size, color) {
+  ctx.font = `400 ${size}px Verdana, sans-serif`;
+  const words = s.split(' '); let line = '', ly = y;
+  for (const wd of words) {
+    if (ctx.measureText(line + ' ' + wd).width > maxW && line) { text(line, x, ly, size, color, 'left', 400, 'Verdana, sans-serif'); line = wd; ly += size + 4; }
+    else line = (line + ' ' + wd).trim();
+  }
+  if (line) text(line, x, ly, size, color, 'left', 400, 'Verdana, sans-serif');
 }
 
 // ---------- main loop ----------
@@ -528,7 +727,7 @@ let lastT = performance.now();
 function frame(now) {
   const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
   buttons = [];
-  if (screen === 'play' && !overlay && !shot) {
+  if (screen === 'play' && !overlay && !shot && !zen) {
     timeLeft -= dt;
     const sec = Math.ceil(timeLeft);
     if (sec !== lastTickSec) { lastTickSec = sec; if (sec <= 10 && sec > 0) sfx.tick(); }
@@ -537,10 +736,12 @@ function frame(now) {
   for (const pt of particles) { pt.life += dt; pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.vy += 260 * dt; }
   particles = particles.filter((p) => p.life < p.ttl);
   wrongMarks = wrongMarks.filter((m) => now - m.at < 750);
+  popups = popups.filter((pp) => now - pp.at < pp.ttl);
 
   drawBackdrop(now);
   if (screen === 'title') drawTitle(now);
   else if (screen === 'map') drawMap(now);
+  else if (screen === 'album') drawAlbum(now);
   else drawPlay(now);
   requestAnimationFrame(frame);
 }
@@ -562,6 +763,8 @@ window.addEventListener('keydown', (ev) => {
   if (ev.key === 'Shift') shiftDown = true;
   const k = ev.key.toLowerCase();
   if (k === 'm') { toggleMute(); say(isMuted() ? 'Sound off' : 'Sound on'); return; }
+  if (k === 'n') { setZen(!zen); return; }
+  if (k === 'a' && screen !== 'play') { screen = 'album'; focusIdx = 0; return; }
   if (screen === 'play') {
     if (k === 'h') useHint(performance.now());
     else if (k === 'z' || k === 'l') { magOn = !magOn; sfx.click(); say(magOn ? 'Magnifier on — both panels zoom together' : 'Magnifier off'); }
@@ -587,11 +790,11 @@ window.addEventListener('keyup', (ev) => { if (ev.key === 'Shift') shiftDown = f
 function setupShot() {
   if (!shot) { setStatus('READY title'); return; }
   if (shot === 'title') { screen = 'title'; setStatus('READY title'); return; }
-  if (shot === 'map') {
+  if (shot === 'map' || shot === 'album') {
     progress.unlocked = 12;
     progress.stars = { 0: 3, 1: 3, 2: 2, 3: 3, 4: 2, 5: 2, 6: 1, 7: 2 };
-    progress.ach = { 'first-find': true, 'streak-3': true, 'no-hint': true, 'three-stars': true, magnifier: true };
-    screen = 'map'; setStatus('READY map'); return;
+    progress.ach = { 'first-find': true, 'streak-3': true, 'no-hint': true, 'three-stars': true, magnifier: true, zen: true };
+    screen = shot; setStatus('READY ' + shot); return;
   }
   if (shot === 'complete') {
     startLevel(3);
@@ -601,21 +804,30 @@ function setupShot() {
     return;
   }
   if (shot === 'garden') {
+    // Zen mode in the Glasshouse: staged hint narrowed to stage 2, combo lit.
+    zen = true;
     startLevel(2);
     twin.diffs.slice(0, 2).forEach((d) => { d.found = true; foundAt.set(d.id, performance.now() - 900); });
     timeLeft = 96; score = 700; streak = 2; mistakes = 0; hintsLeft = 2; hintsUsed = 1;
-    const next = twin.diffs.slice(2).find((d) => d.x > 100 && d.x < PANEL_W - 100 && d.y > 100 && d.y < PANEL_H - 100) || twin.diffs[2];
-    hintRing = { x: next.x, y: next.y, until: performance.now() + 600000 };
-    say(`Found! ${twin.diffs[1].label} · ${remaining()} remaining`);
+    const last = twin.diffs[1];
+    for (const p of PANELS) addPopup(p.x + last.x, p.y + last.y - last.r - 16, '+350', '#ffb84d');
+    const next = twin.diffs.slice(2).find((d) => d.x > 110 && d.x < PANEL_W - 110 && d.y > 110 && d.y < PANEL_H - 110) || twin.diffs[2];
+    hintRing = { id: next.id, x: next.x, y: next.y, stage: 1, until: performance.now() + 600000 };
+    say('🌿 Zen · hint narrowed 2/3 — press H to tighten again');
     messageUntil = performance.now() + 600000;
     setStatus('READY play'); return;
   }
-  // play (cover): Night Market, 3 of 8 found, magnifier lens open over an
-  // unfound difference so both panels zoom together in the screenshot.
+  // play (cover): Night Market, 3 of 8 found with mint rings + check badges,
+  // Ember combo meter lit, +450 popups rising, one cracked heart, and the
+  // magnifier lens open over an unfound difference on both panels.
   startLevel(5);
   twin.diffs.slice(0, 3).forEach((d) => { d.found = true; foundAt.set(d.id, performance.now() - 900); });
   timeLeft = 78; score = 1400; streak = 3; mistakes = 1; hintsLeft = 1; hintsUsed = 1;
-  const target = twin.diffs.slice(3).find((d) => d.x > 130 && d.x < PANEL_W - 150 && d.y > 130 && d.y < PANEL_H - 150) || twin.diffs[3];
+  crackedHeart = 4; heartShakeAt = performance.now() - 900;
+  const last = twin.diffs[2];
+  for (const p of PANELS) addPopup(p.x + last.x, p.y + last.y - last.r - 16, '+450', '#ffb84d', true);
+  addPopup(W / 2, 150, '🔥 Ember combo ×3!', '#ffb84d', true);
+  const target = twin.diffs.slice(3).find((d) => d.x > 140 && d.x < PANEL_W - 160 && d.y > 140 && d.y < PANEL_H - 160) || twin.diffs[3];
   magOn = true;
   mouse = { x: PANELS[1].x + target.x, y: PANELS[1].y + target.y };
   say('🔎 Magnifier on — both panels zoom together (Z)');

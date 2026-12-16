@@ -29,4 +29,7 @@ export const sfx = {
   win: () => [523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, 0.34, 'triangle', 0.16, i * 0.11)),
   lose: () => [392, 330, 262, 196].forEach((f, i) => tone(f, 0.36, 'triangle', 0.14, i * 0.15)),
   unlock: () => { tone(880, 0.14, 'triangle', 0.13); tone(1320, 0.24, 'triangle', 0.12, 0.09); },
+  crack: () => { tone(320, 0.09, 'square', 0.07, 0, -190); tone(210, 0.14, 'sawtooth', 0.08, 0.05, -110); },
+  combo: (tier = 0) => [660, 880, 1174].forEach((f, i) => tone(f + tier * 90, 0.16, 'triangle', 0.13, i * 0.06)),
+  stamp: () => { tone(196, 0.12, 'sine', 0.2, 0, -60); tone(784, 0.2, 'triangle', 0.12, 0.09); },
 };

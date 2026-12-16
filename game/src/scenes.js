@@ -1,7 +1,10 @@
-// The Twin Lanterns v2 — procedural painter for six scene layouts.
+// The Twin Lanterns v3 — procedural painter for six scene layouts.
 // Every element is canvas shapes (no images); both panels share the scene,
 // the Twin carries the mutated elements. Richer light: halos, window glow,
-// water glitter, glasshouse panes, platform lamps, snow sparkle.
+// water glitter, glasshouse panes, platform lamps, snow sparkle. v3 adds a
+// foreground frame to every panel — corner foliage silhouettes, hanging
+// bokeh lanterns, drifting pollen/sparkles and a deeper vignette — drawn
+// identically on both twins from the scene seed, so it never fakes a diff.
 import { PANEL_W, PANEL_H, THEMES, LEVELS, makeRng } from './logic.js';
 
 const INK = 'rgba(24,20,38,0.55)';
@@ -41,14 +44,63 @@ export function drawPanel(ctx, ox, oy, levelIndex, elements, t, seed) {
   if (!groundDrawn) drawGround(ctx, lv.scene, th, rng, t);
 
   drawWeather(ctx, th, t, seed);
-  const vg = ctx.createRadialGradient(PANEL_W / 2, PANEL_H / 2, PANEL_H * 0.42, PANEL_W / 2, PANEL_H / 2, PANEL_H * 0.98);
-  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(10,8,26,0.20)');
+  drawForeground(ctx, lv.scene, th, t, seed);
+  const vg = ctx.createRadialGradient(PANEL_W / 2, PANEL_H / 2, PANEL_H * 0.40, PANEL_W / 2, PANEL_H / 2, PANEL_H * 0.96);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(0.72, 'rgba(10,8,26,0.06)'); vg.addColorStop(1, 'rgba(10,8,26,0.30)');
   ctx.fillStyle = vg; ctx.fillRect(0, 0, PANEL_W, PANEL_H);
   ctx.restore();
   rr(ctx, ox, oy, PANEL_W, PANEL_H, 18);
   ctx.strokeStyle = 'rgba(255,226,160,0.85)'; ctx.lineWidth = 3; ctx.stroke();
   rr(ctx, ox - 5, oy - 5, PANEL_W + 10, PANEL_H + 10, 22);
   ctx.strokeStyle = 'rgba(20,16,40,0.65)'; ctx.lineWidth = 5; ctx.stroke();
+}
+
+// Foreground frame, identical on both panels (seeded): corner foliage /
+// rooftop silhouettes, two out-of-focus hanging lanterns, drifting pollen.
+// Kept to the edges and translucent so it frames the painting without ever
+// hiding a difference.
+function drawForeground(ctx, scene, th, t, seed) {
+  const rng = makeRng(seed ^ 0x3f9a);
+  const leaf = th.night ? 'rgba(16,26,34,0.55)' : 'rgba(28,52,40,0.42)';
+  const leaf2 = th.night ? 'rgba(22,36,44,0.45)' : 'rgba(40,72,50,0.34)';
+  // bottom-corner foliage clumps
+  for (const side of [0, 1]) {
+    const bx = side ? PANEL_W : 0, dir = side ? -1 : 1;
+    for (let i = 0; i < 9; i++) {
+      const x = bx + dir * (6 + rng() * 92), y = PANEL_H - rng() * 44;
+      const r = 17 + rng() * 26, sway = Math.sin(t * 0.0011 + i * 1.9 + side * 3) * 2.2;
+      circ(ctx, x + sway, y, r, i % 2 ? leaf : leaf2);
+    }
+    // top-corner branch with leaves
+    ctx.strokeStyle = leaf; ctx.lineWidth = 7; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(bx, -6);
+    ctx.quadraticCurveTo(bx + dir * 74, 16, bx + dir * 132, 6 + Math.sin(t * 0.001 + side) * 2); ctx.stroke();
+    for (let i = 0; i < 7; i++) {
+      const x = bx + dir * (14 + rng() * 118), y = 2 + rng() * 30;
+      circ(ctx, x, y, 11 + rng() * 15, i % 2 ? leaf2 : leaf);
+    }
+  }
+  // two big soft bokeh lanterns hanging into the top corners
+  for (const [lx, col] of [[64, '255,150,110'], [PANEL_W - 64, '255,205,120']]) {
+    const sway = Math.sin(t * 0.0013 + lx) * 4, ly = 44 + Math.cos(t * 0.0011 + lx) * 2;
+    ctx.strokeStyle = 'rgba(20,16,40,0.5)'; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.moveTo(lx, -4); ctx.lineTo(lx + sway, ly - 24); ctx.stroke();
+    const g = ctx.createRadialGradient(lx + sway, ly, 2, lx + sway, ly, 46);
+    g.addColorStop(0, `rgba(${col},0.42)`); g.addColorStop(1, `rgba(${col},0)`);
+    ctx.fillStyle = g; ctx.fillRect(lx + sway - 46, ly - 46, 92, 92);
+    ctx.fillStyle = `rgba(${col},0.34)`;
+    ctx.beginPath(); ctx.ellipse(lx + sway, ly, 17, 21, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = `rgba(${col},0.5)`; ctx.lineWidth = 1.6;
+    for (const dx of [-9, 0, 9]) { ctx.beginPath(); ctx.ellipse(lx + sway + dx * 0.4, ly, Math.max(2, 17 - Math.abs(dx)), 21, 0, 0, Math.PI * 2); ctx.stroke(); }
+  }
+  // drifting pollen / dust motes catching the light
+  for (let i = 0; i < 30; i++) {
+    const x = (rng() * PANEL_W + Math.sin(t * 0.0007 + i * 2.4) * 18 + PANEL_W) % PANEL_W;
+    const y = (rng() * PANEL_H + Math.cos(t * 0.0006 + i * 1.7) * 12 + PANEL_H) % PANEL_H;
+    const a = 0.10 + 0.22 * Math.abs(Math.sin(t * 0.0016 + i * 2.1));
+    circ(ctx, x, y, 1.6 + (i % 3), `rgba(255,236,180,${a})`);
+  }
+  void scene;
 }
 
 function drawSky(ctx, th) {

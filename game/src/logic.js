@@ -1,8 +1,10 @@
-// The Twin Lanterns v2 — pure game logic: seeded scenes, differences, hit-testing, scoring.
+// The Twin Lanterns v3 — pure game logic: seeded scenes, differences, hit-testing, scoring.
 // No DOM here, so this module can be unit-tested under Node exactly as the browser runs it.
-// v2: twelve levels across SIX genuinely different scene layouts (harbour, market street,
-// glasshouse garden, station platform, snow village, night market), bigger elements,
-// a daily challenge, achievements and letter grades.
+// Twelve levels across SIX genuinely different scene layouts (harbour, market street,
+// glasshouse garden, station platform, snow village, night market), a daily challenge,
+// achievements and letter grades. v3 adds combo flame tiers with floating score popups,
+// a lantern-trail voyage map, a postcard album, a no-timer Zen mode, staged narrowing
+// hints and cracked-heart wrong-click feedback.
 
 export const PANEL_W = 592;
 export const PANEL_H = 500;
@@ -255,8 +257,43 @@ export function hitDiff(diffs, x, y) {
   return best;
 }
 
-export const SCORE = { find: 300, streakStep: 50, streakCap: 6, misclick: -150, hint: -100, timePerSec: 10, wrongTime: 5 };
+export const SCORE = { find: 300, streakStep: 50, streakCap: 6, misclick: -150, hint: -100, hintNarrow: -50, timePerSec: 10, wrongTime: 5 };
 export function findPoints(streak) { return SCORE.find + Math.min(streak, SCORE.streakCap) * SCORE.streakStep; }
+
+// Combo flame tiers: consecutive finds without a miss stoke the lantern flame.
+// The meter fills one segment per streak step; tier names headline the HUD.
+export const COMBO_TIERS = [
+  { min: 0, name: 'Spark', icon: '✦', color: '#ffe9a8' },
+  { min: 2, name: 'Ember', icon: '🔥', color: '#ffb84d' },
+  { min: 4, name: 'Flame', icon: '🔥', color: '#ff8a3d' },
+  { min: 6, name: 'Blaze', icon: '⚡', color: '#ff5964' },
+];
+export function comboTier(streak) {
+  let tier = COMBO_TIERS[0];
+  for (const t of COMBO_TIERS) if (streak >= t.min) tier = t;
+  return tier;
+}
+// Meter segments lit for a streak (0..6), capped like the points bonus.
+export const comboSegments = (streak) => Math.max(0, Math.min(SCORE.streakCap, streak));
+
+// Staged hints: first press rings the neighbourhood, pressing H again while the
+// ring is up narrows it twice more (cheaper than a fresh hint, no hint spent).
+export const HINT_RADII = [98, 64, 38];
+export const hintRadius = (stage) => HINT_RADII[Math.max(0, Math.min(HINT_RADII.length - 1, stage))];
+
+// Postcard album: one stamped postcard per place, earned by completing either
+// visit to that place. level = the first-visit scene shown on the card.
+export const POSTCARDS = [
+  { scene: 'harbour', level: 0, place: 'Lanternwick Harbour', caption: 'Greetings from the quay — mind the twin lighthouses.' },
+  { scene: 'market', level: 1, place: 'Market Street', caption: 'Striped awnings, busy stalls, one cat asleep on the crates.' },
+  { scene: 'garden', level: 2, place: 'The Glasshouse', caption: 'Ferns, a fountain, and butterflies that refuse to sit still.' },
+  { scene: 'station', level: 3, place: 'Platform Nine-ish', caption: 'The little train is boarding. Mind the suitcases.' },
+  { scene: 'snow', level: 4, place: 'Snowfall Village', caption: 'Cabins, pines and a snowman with excellent posture.' },
+  { scene: 'nightmarket', level: 5, place: 'Night Market', caption: 'Lanterns, steam and snacks until the last bell.' },
+];
+// A postcard is earned when either visit (level or level+6) has any stars.
+export const postcardEarned = (card, stars) => (stars[card.level] || 0) > 0 || (stars[card.level + 6] || 0) > 0;
+export const postcardsEarned = (stars) => POSTCARDS.filter((c) => postcardEarned(c, stars)).length;
 export function starsFor({ mistakes, hintsUsed, timeLeft, timeTotal }) {
   let s = 3;
   if (mistakes >= 2 || hintsUsed >= 2) s--;
@@ -291,4 +328,6 @@ export const ACHIEVEMENTS = [
   { id: 'full-voyage', icon: '🏮', name: 'Twin Lantern Master', desc: 'Complete all 12 scenes' },
   { id: 'daily', icon: '📅', name: 'Daily Lantern', desc: 'Complete a daily challenge' },
   { id: 'magnifier', icon: '🔎', name: 'Lens Craft', desc: 'Find a difference with the magnifier on' },
+  { id: 'zen', icon: '🌿', name: 'Zen Lantern', desc: 'Finish a scene in Zen (no-timer) mode' },
+  { id: 'postcard', icon: '💌', name: 'Postcard Collector', desc: 'Earn the postcard from every place' },
 ];
